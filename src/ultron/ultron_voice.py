@@ -1,5 +1,5 @@
 # Modified by OpenYui contributors, December 2026.
-"""Ultron's voice: a deep Edge neural voice plus a metallic, layered effect.
+"""Yui's voice: local natural female speech, with optional Edge neural voice.
 
 Used by the desktop app, the HUD (/v1/ultron/speak) and Telegram voice notes.
 ponytail: plain numpy/scipy filters (comb + doubling + ring mod), no DSP library.
@@ -16,9 +16,9 @@ import threading
 
 import numpy as np
 
-VOICE = os.environ.get("ULTRON_VOICE", "en-US-ChristopherNeural")
-PITCH = os.environ.get("ULTRON_PITCH", "-12Hz")
-RATE = os.environ.get("ULTRON_RATE", "-6%")
+VOICE = os.environ.get("ULTRON_VOICE", "de-DE-KatjaNeural" if os.environ.get("ULTRON_LANGUAGE") == "de" else "en-US-JennyNeural")
+PITCH = os.environ.get("ULTRON_PITCH", "+0Hz")
+RATE = os.environ.get("ULTRON_RATE", "+0%")
 # Hindi (Devanagari) read by an English voice comes out mangled: it gets a Hindi voice.
 HINDI_VOICE = os.environ.get("ULTRON_HINDI_VOICE", "hi-IN-MadhurNeural")
 # Hindi in Latin letters ("haan sir, koi aur baat") too: the model often writes it that
@@ -81,6 +81,24 @@ def warm() -> None:
     threading.Thread(target=load, name="ultron-voice-warm", daemon=True).start()
 
 
+def configure_sapi(speaker) -> str:
+    """Prefer a local female voice in the current language; never call a cloud service."""
+    language = "407" if os.environ.get("ULTRON_LANGUAGE", "de") == "de" else "409"
+    voices = speaker.GetVoices("Language=" + language + ";Gender=Female")
+    if not voices.Count:
+        voices = speaker.GetVoices("Language=" + language)
+    if voices.Count:
+        preferred = os.environ.get("YUI_VOICE_NAME", "Hedda" if language == "407" else "Zira").casefold()
+        match = next((voices.Item(i) for i in range(voices.Count)
+                      if preferred in voices.Item(i).GetDescription().casefold()), None)
+        speaker.Voice = match if match is not None else voices.Item(0)
+    try:
+        speaker.Rate = max(-5, min(5, int(os.environ.get("YUI_VOICE_RATE", "0"))))
+    except ValueError:
+        speaker.Rate = 0
+    return speaker.Voice.GetDescription()
+
+
 def _windows_sapi(text: str) -> tuple[np.ndarray, int]:
     import tempfile
     from pathlib import Path
@@ -92,10 +110,7 @@ def _windows_sapi(text: str) -> tuple[np.ndarray, int]:
         with tempfile.TemporaryDirectory(prefix="ultron-tts-") as tmp:
             path = str(Path(tmp) / "speech.wav")
             speaker = comtypes.client.CreateObject("SAPI.SpVoice")
-            language = "407" if os.environ.get("ULTRON_LANGUAGE") == "de" else "409"
-            voices = speaker.GetVoices("Language=" + language)
-            if voices.Count:
-                speaker.Voice = voices.Item(0)
+            configure_sapi(speaker)
             stream = comtypes.client.CreateObject("SAPI.SpFileStream")
             stream.Open(path, 3, False)
             try:
@@ -129,7 +144,7 @@ def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
         return buf
 
     data, sr = sf.read(io.BytesIO(asyncio.run(grab())), dtype="float32")
-    return fx(data, sr), sr
+    return fx(data, sr, float(os.environ.get("ULTRON_FX", "0"))), sr
 
 
 def wav_bytes(

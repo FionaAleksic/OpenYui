@@ -34,7 +34,7 @@ type Look = 'orb' | 'humanoid';
 type Line = { role: 'user' | 'ultron' | 'system'; text: string; meta?: string };
 
 const ACCENTS = {
-  ultron: { label: 'Sakura-Pink', c: '#b83272' },
+  ultron: { label: 'Sakura-Pink', c: '#ff58b9' },
   neon: { label: 'Neon blue', c: '#2f9bff' },
   arc: { label: 'Arc cyan', c: '#3ee6ff' },
   crimson: { label: 'Crimson', c: '#ff4d5e' },
@@ -80,7 +80,7 @@ const DEFAULTS: Settings = {
   lang: 'de-DE',
   engine: 'ultron',
   browserVoice: '',
-  kokoroVoice: 'bm_george',
+  kokoroVoice: 'bf_emma',
   rate: 1.05,
   model: 'ultron-free',
   replyStyle: 'short',
@@ -130,7 +130,7 @@ function loadSettings(): Settings {
       Object.assign(saved, { fionaGerman: 1, lang: 'de-DE', ears: 'whisper', engine: 'ultron', callMe: saved.callMe && saved.callMe !== 'sir' ? saved.callMe : '' });
       localStorage.setItem('ultron.settings', JSON.stringify(saved));
     }
-    if (saved.yuiDesign !== 1) { Object.assign(saved, { yuiDesign: 1, accent: 'ultron' }); localStorage.setItem('ultron.settings', JSON.stringify(saved)); }
+    if (saved.yuiDesign !== 2) { Object.assign(saved, { yuiDesign: 2, accent: 'ultron', orb: 'neural' }); localStorage.setItem('ultron.settings', JSON.stringify(saved)); }
     // An older build saved the humanoid as an orb style; it is a separate look now.
     if (saved.orb !== 'neural' && saved.orb !== 'classic') delete saved.orb;
     return { ...DEFAULTS, ...saved };
@@ -1394,7 +1394,7 @@ export function YuiPage() {
           busy={phase === 'thinking' || phase === 'speaking'}
           onGesture={(g) => {
             if (g === 'stop') interrupt(); // open palm held while Yui talks
-            else void respond('What is this?'); // finger held up: ask about what's in view
+            else void respond('Was ist das?'); // finger held up: ask about what's in view
           }}
         />
       )}
@@ -1410,21 +1410,25 @@ export function YuiPage() {
             ))}
         </div>
       )}
+      {look === 'humanoid' && (
+        <div className="jv-humanoid" aria-hidden>
+          <iframe ref={humanoidRef} src={`${humanoidOrigin}/sentinel/index.html`} title="Yui-Hologramm" tabIndex={-1}
+            // its own opaque origin: code it loads from the CDN can never call the local API
+            sandbox="allow-scripts" />
+        </div>
+      )}
       <style>{CSS + YUI_CSS}</style>
       <div className="jv-grid" aria-hidden />
       <div className="jv-splash" aria-hidden>
-        <div className="yui-mark yui-mark-large"><span/></div>
-        <div className="jv-brand">Yui</div>
+        <div className="jv-brand">Y·U·I</div>
         <div className="jv-sub">MHCP-001</div>
+        <div className="jv-sub yui-fullname">Mental Health Counselling Program</div>
       </div>
       <header className="jv-top">
-        <div className="yui-brand-row">
-          <div className="yui-mark" aria-hidden><span/></div>
-          <div>
-            <div className="jv-brand">Yui <span className="yui-code">MHCP-001</span></div>
-            <div className="jv-sub">Mental Health Counselling Program</div>
-            <div className="yui-connection"><span/> {link === 'pc' ? 'Lokal verbunden' : link === 'synced' ? 'Mit PC verbunden' : 'Eigenständig'}</div>
-          </div>
+        <div>
+          <div className="jv-brand">Y·U·I <span className="jv-code">MHCP-001</span></div>
+          <div className="jv-sub">{link === 'pc' ? 'Neurale Schnittstelle · online' : link === 'synced' ? 'Mobilgerät · verbunden' : 'Mobilgerät · lokal'}</div>
+          <div className="jv-sub yui-fullname">Mental Health Counselling Program</div>
         </div>
         <div className="jv-top-right">
           <div className="jv-clock" aria-label="Current time">
@@ -1436,11 +1440,11 @@ export function YuiPage() {
             onClick={() => setVision((v) => !v)}
             aria-label={vision ? 'Exit vision mode' : 'Kamera'}
             aria-pressed={vision}
-            title="Vision mode: show Yui anything through your webcam"
+            title="Kamera: Zeige Yui etwas durch deine Webcam"
           >
             <Eye size={18} />
           </button>
-          <button className="jv-icon" onClick={openActions} aria-label="Aktivitätsprotokoll" title="Everything Yui did">
+          <button className="jv-icon" onClick={openActions} aria-label="Aktivitätsprotokoll" title="Aktivitätsprotokoll von Yui">
             <History size={18} />
           </button>
           <button className="jv-icon" onClick={() => setShowSettings(true)} aria-label="Einstellungen">
@@ -1493,11 +1497,6 @@ export function YuiPage() {
             </svg>
             {/* remounted when the orb style changes: a canvas keeps its first context type */}
             <canvas key={settings.orb} ref={canvasRef} className="jv-canvas" />
-            <span className="yui-companion" aria-hidden>
-              <span className="yui-petal yui-petal-left"/><span className="yui-petal yui-petal-right"/>
-              <span className="yui-face"><i className="yui-eye left"/><i className="yui-eye right"/><i className="yui-cheek left"/><i className="yui-cheek right"/><i className="yui-smile"/></span>
-              <span className="yui-sparkle">✧</span>
-            </span>
           </button>
           <div className="jv-status" role="status">
             <span className="jv-dot" />
@@ -1760,16 +1759,16 @@ export function YuiPage() {
             <label>
               Darstellung
               <select value={look} onChange={(e) => setLook(e.target.value as Look)}>
-                <option value="orb">Kompakte Yui</option>
-                <option value="humanoid">Großes Yui-Porträt</option>
+                <option value="orb">Neurale Kugel</option>
+                <option value="humanoid">Hologramm (Sentinel)</option>
               </select>
             </label>
 
             <label>
               Animation
               <select value={settings.orb} onChange={(e) => update({ orb: e.target.value as Settings['orb'] })}>
-                <option value="neural">Reaktive Partikel</option>
-                <option value="classic">Leicht (ohne WebGL)</option>
+                <option value="neural">Neurale Partikelkugel</option>
+                <option value="classic">Klassisches neuronales Netz (ohne WebGL)</option>
               </select>
             </label>
 

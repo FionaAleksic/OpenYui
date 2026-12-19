@@ -395,10 +395,8 @@ class Mouth:
 
         if self._sapi is None:
             self._sapi = comtypes.client.CreateObject("SAPI.SpVoice")
-            if _LANG == "de":
-                voices = self._sapi.GetVoices("Language=407")
-                if voices.Count:
-                    self._sapi.Voice = voices.Item(0)
+            from ultron.ultron_voice import configure_sapi
+            configure_sapi(self._sapi)
         self._sapi.Speak(text, 1)  # async
         while gen == self.gen and not self._sapi.WaitUntilDone(100):
             pass
@@ -872,6 +870,13 @@ def orb_frames(state: str, size: int):
     with Image.open(Path(__file__).with_name("widget_orb") / f"{look}.webp") as im:
         for f in ImageSequence.Iterator(im):
             f = f.convert("RGBA").resize((size, size), Image.LANCZOS)
+            # Render the upstream orb unchanged in shape and motion, rotating its hue to pink.
+            if state not in ("starting", "paused", "error"):
+                h, sat, value = f.convert("RGB").convert("HSV").split()
+                h = h.point([(i - 26) % 256 for i in range(256)])
+                recolored = Image.merge("HSV", (h, sat, value)).convert("RGBA")
+                recolored.putalpha(f.getchannel("A"))
+                f = recolored
             if state in (
                 "starting",
                 "paused",
@@ -1281,7 +1286,7 @@ class UltronApp:
         self.set_state("idle")
         threading.Thread(target=self._events, daemon=True, name="ultron-events").start()
         threading.Thread(target=self.ears.run, daemon=True, name="ultron-ears").start()
-        self.mouth.say("Yui ist bereit." if _LANG == "de" else "Yui online.")
+        self.mouth.say("Hallo! Ich bin Yui und bereit." if _LANG == "de" else "Yui online.")
 
     def run(self) -> None:
         import pystray

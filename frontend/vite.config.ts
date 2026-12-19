@@ -38,8 +38,8 @@ export default defineConfig({
         name: 'Yui',
         short_name: 'Yui',
         description: 'Lokale persönliche KI-Assistentin',
-        theme_color: '#fff3f8',
-        background_color: '#fff3f8',
+        theme_color: '#09030e',
+        background_color: '#09030e',
         display: 'standalone',
         icons: [
           { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },
