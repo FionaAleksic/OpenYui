@@ -1309,7 +1309,8 @@ def _instant(conv: str, said: str) -> str | None:
     request = fiona_tools.intent(said)
     if request:
         name, args = request
-        result = _run_tool(conv, name, args, said)
+        # Screen replies are local; never add a cached description to the action log.
+        result = (_run_tool_raw if name == "screen_monitor" else _run_tool)(conv, name, args, said)
         return _FINAL.pop(conv, result)
     text = _FILLER.sub("", said.strip())
     text = re.sub(r'^(?:bitte )?(?:öffne|starte)\s+', 'open ', text, flags=re.I)
@@ -2002,6 +2003,18 @@ def ultron_vision(request: Request, on: bool, mini: bool = False) -> dict[str, A
     return {"on": _VISION["on"], "mini": _VISION["mini"]}
 
 
+@ultron_router.post("/v1/ultron/screen-monitor")
+def ultron_monitor(request: Request, on: bool) -> dict[str, Any]:
+    """Explicit local HUD control; no screenshot or semantic text in telemetry."""
+    _check(request)
+    from ultron import phone_link
+    from ultron.server import realtime_screen
+    if not phone_link.is_local(request.headers):
+        raise HTTPException(status_code=403, detail="Local desktop only")
+    message = realtime_screen.monitor("start" if on else "stop")
+    return {"message": message, **realtime_screen.metrics()}
+
+
 @ultron_router.post("/v1/ultron/pilot")
 def ultron_pilot(request: Request, on: bool) -> dict[str, Any]:
     """The HUD's Pilot button and the tray menu turn Pilot mode on or off."""
@@ -2063,9 +2076,10 @@ def machine_stats(sample: float | None = None) -> dict[str, Any]:
 def ultron_stats(request: Request) -> dict[str, Any]:
     """Live stats plus the self test and system check, for the HUD. Read-only."""
     _check(request)
-    from ultron.server import self_dev
+    from ultron.server import self_dev, realtime_screen
 
     return {
+        "screen_monitor": realtime_screen.metrics(),
         **machine_stats(),
         **self_dev.board(),
         "activity": self_dev.activity(),

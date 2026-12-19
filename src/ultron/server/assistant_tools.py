@@ -440,6 +440,9 @@ def calendar_events(day: str | None = "today", days: int = 1) -> list[dict[str, 
 
 
 def read_screen(question: str) -> str:
+    from ultron.server import realtime_screen
+    if realtime_screen.is_active():
+        return realtime_screen.describe()
     from PIL import ImageGrab
 
     img = ImageGrab.grab()

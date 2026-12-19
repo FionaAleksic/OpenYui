@@ -13,11 +13,11 @@ OpenYui is an independent, voice-first desktop AI assistant with a holographic n
 ## Features
 - German speech recognition (multilingual Whisper), local Windows speech synthesis and a Yui wake word.
 - Voice and text interaction; local model access via Ollama or an authenticated OmniRoute endpoint.
-- Windows PC control, Spotify media transport controls and explicit, time-limited local screen observation.
+- Windows PC control, Spotify media transport controls and explicit, continuous local screen observation (60 Hz capture target).
 - Optional read-only Codex source review using a locally configured model provider.
 - Owner voice verification and existing confirmation controls.
 
-Screen observation is opt-in and does not record video. Codex suggestions must be reviewed; it does not automatically modify its own source from the review command.
+Screen observation is opt-in, runs until stopped, and does not record video. Capture and frame-change measurements target 60 Hz; a separate local vision model processes only the newest available image, with no queue. Cached descriptions identify their age; fresh semantic analysis and voice input/output cannot be guaranteed within 50 ms. Codex suggestions must be reviewed; it does not automatically modify its own source from the review command.
 
 ## Development
 Python 3.12+, Node.js 22.22+ and uv are required. On Windows, Ollama or an OpenAI-compatible local gateway can provide inference.
@@ -26,6 +26,9 @@ Python 3.12+, Node.js 22.22+ and uv are required. On Windows, Ollama or an OpenA
 git clone https://github.com/FionaAleksic/OpenYui.git
 cd OpenYui
 uv sync
+# Optional continuous Windows desktop capture:
+uv pip install dxcam==0.3.0
+ollama pull qwen3-vl:2b-instruct
 cd frontend
 npm ci
 npm run build

@@ -386,7 +386,10 @@ export function YuiPage() {
   }, []);
 
   // Live machine + brain stats for the System card; CPU history drives its sparkline.
+  type MonitorStats = { active: boolean; status: string; capture_fps: number; fresh_fps: number;
+    semantic_age_ms: number | null; semantic_latency_ms: number | null; error: string | null };
   type Stats = {
+    screen_monitor?: MonitorStats;
     cpu: number; ram_used: number; ram_total: number; model: string; reply_ms: number; uptime_s: number;
     gpu?: { name: string; util: number; vram_used: number; vram_total: number };
     test?: { state: string; done: number; total: number; section: string; at: number; end?: number; took?: number;
@@ -396,6 +399,19 @@ export function YuiPage() {
     health?: { score: number; at: number; items: { name: string; score: number; detail: string }[] } | null;
   };
   const [stats, setStats] = useState<Stats | null>(null);
+  const [monitorPending, setMonitorPending] = useState(false);
+  const toggleScreen = async () => {
+    setMonitorPending(true);
+    try {
+      const r = await fetch(hub() + '/v1/ultron/screen-monitor?on=' + !stats?.screen_monitor?.active,
+        { method: 'POST', headers: authHeaders() });
+      if (!r.ok) throw new Error('Bildschirmbeobachtung nicht verfuegbar');
+      const d: MonitorStats = await r.json();
+      setStats((prev) => prev ? { ...prev, screen_monitor: d } : prev);
+    } catch { /* the next stats poll restores the actual state */ }
+    finally { setMonitorPending(false); }
+  };
+
   const [cpuHist, setCpuHist] = useState<number[]>([]);
   useEffect(() => {
     const load = () =>
@@ -871,6 +887,9 @@ export function YuiPage() {
         });
       };
 
+      const screenPhrase = text.trim().toLowerCase().replace(/[.!?]+$/, '')
+        .replace(/^(?:(?:hey|okay|ok|bitte|yui|ultron)[, ]+|(?:kannst du|can you|could you|würdest du)\s+)+/, '');
+      const screenIntent = /^(?:beobachte (?:meinen |den )?(?:bildschirm|screen)(?: kontinuierlich| dauerhaft| permanent| mit 60 hz)?|starte (?:die )?bildschirmbeobachtung|start screen monitoring|watch (?:my |the )?screen continuously|stoppe? (?:die )?bildschirmbeobachtung|bildschirmbeobachtung stoppen|hör auf (?:meinen |den )?(?:bildschirm|screen) zu beobachten|stop screen monitoring|stop watching (?:my |the )?screen|bildschirmbeobachtung status|status (?:der )?bildschirmbeobachtung|was hast du (?:auf dem bildschirm )?beobachtet|screen monitoring status|was siehst du(?: gerade| jetzt| auf (?:meinem |dem )?(?:bildschirm|screen))?|was ist (?:gerade )?auf (?:meinem |dem )?(?:bildschirm|screen)|(?:meinen |den )?(?:bildschirm|screen) sehen|siehst du (?:meinen |den )?(?:bildschirm|screen)|beschreibe (?:meinen |den )?(?:bildschirm|screen)|what (?:do you see|is on my screen)(?: right now)?|see my screen)$/.test(screenPhrase);
       const body = { model: s.model, messages, temperature: 0.6, max_tokens: s.replyStyle === 'short' ? 300 : 900 };
       const link = loadLink();
       const routes: Array<[string, object, HeadersInit]> = !isSynced()
@@ -904,7 +923,7 @@ export function YuiPage() {
         pending += delta;
         const shown = cleanForSpeech(full, s.creator);
         spokenRef.current = shown;
-        replyRef.current = cleanForSpeech(full);
+        replyRef.current = screenIntent ? '[Lokale Bildschirmantwort]' : cleanForSpeech(full);
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
         let m: RegExpMatchArray | null;
         while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
@@ -915,7 +934,7 @@ export function YuiPage() {
       // The brain adds live data, Gmail, PC control, memory and reminders,
       // streamed so speech starts on the first sentence. If it fails before
       // answering, we fall back to plain streaming chat below.
-      if (s.model !== LOCAL_MODEL && isSynced()) {
+      if ((s.model !== LOCAL_MODEL || screenIntent) && isSynced()) {
         try {
           const r = await fetch(hub() + '/v1/ultron/reply/stream', {
             method: 'POST',
@@ -923,9 +942,9 @@ export function YuiPage() {
             // events: status frames (effort, tool use) for the orb, mixed into the text
             body: JSON.stringify({
               conversation_id: 'voice',
-              messages,
+              messages: screenIntent ? [{ role: 'user', content: text }] : messages,
               events: true,
-              image: (visionRef.current && visionFrame.grab()) || undefined,
+              image: !screenIntent && (visionRef.current && visionFrame.grab()) || undefined,
             }),
             signal: abort.signal,
           });
@@ -960,7 +979,7 @@ export function YuiPage() {
           pollRef.current?.(); // "vision mode" and similar commands show at once
         }
       }
-      for (const [url, req, headers] of full ? [] : routes) {
+      for (const [url, req, headers] of full || screenIntent ? [] : routes) {
         try {
           for await (const { delta } of streamTokens(url, req, abort.signal, headers)) feed(delta);
           break;
@@ -972,6 +991,7 @@ export function YuiPage() {
           setLog((l) => [...l.slice(0, -1), note, l[l.length - 1]]);
         }
       }
+      if (!full && screenIntent && runId === runIdRef.current) feed('Lokale Bildschirmbeobachtung nicht erreichbar.');
       if (!full && runId === runIdRef.current) {
         // An empty answer means the server heard Yui's own voice (from this or the
         // desktop app) and dropped it: take the misheard line back out, quietly.
@@ -986,8 +1006,8 @@ export function YuiPage() {
       if (full) orbBeat('doneAt');
       orbRef.current.effort = 'easy';
       // History goes back to the cloud, so store it without the creator's name.
-      historyRef.current.push({ role: 'assistant', content: cleanForSpeech(full) });
-      if (full) void logTurn(text, cleanForSpeech(full, s.creator)); // PC and phone share it
+      historyRef.current.push({ role: 'assistant', content: screenIntent ? '[Lokale Bildschirmantwort]' : cleanForSpeech(full) });
+      if (full && !screenIntent) void logTurn(text, cleanForSpeech(full, s.creator)); // PC and phone share it
       awakeRef.current = Date.now() + FOLLOW_UP_MS;
       markSpoke();
       setAwakeUntil(awakeRef.current);
@@ -1503,6 +1523,19 @@ export function YuiPage() {
             {statusText}
           </div>
           <div className="jv-mode-pills">
+            {!onPhone() && (
+              <button className={'jv-vis-pill ' + (stats?.screen_monitor?.active ? 'jv-on' : '')}
+                onClick={toggleScreen} disabled={!stats || monitorPending}
+                aria-pressed={!!stats?.screen_monitor?.active}
+                title={stats?.screen_monitor?.error ? 'Analyse: ' + stats.screen_monitor.error :
+                  'Lokale Bildschirmbeobachtung. Klicken zum Starten oder Stoppen. Keine Aufzeichnung.'}>
+                <Eye size={16} aria-hidden /> {stats?.screen_monitor?.active
+                  ? stats.screen_monitor.status === 'running'
+                    ? 'Screen · ' + Math.round(stats.screen_monitor.capture_fps) + ' Hz / ' + Math.round(stats.screen_monitor.fresh_fps) + ' FPS · Stop'
+                    : 'Screen · wartet · Stop'
+                  : stats?.screen_monitor?.status === 'error' ? 'Screen · Fehler' : 'Bildschirm'}
+              </button>
+            )}
             <button className={`jv-vis-pill ${vision ? 'jv-on' : ''}`} onClick={() => setVision((v) => !v)} aria-pressed={vision}>
               <Eye size={16} aria-hidden /> {vision ? 'Kamera schließen' : 'Kamera'}
             </button>
