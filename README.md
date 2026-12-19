@@ -1,10 +1,14 @@
 # OpenYui
 
-![OpenYui logo](assets/yui-logo.png)
+<img src="assets/yui-logo.png" alt="OpenYui logo" width="120">
 
 **Yui · MHCP-001 (Mental Health Counselling Program)**
 
 OpenYui is an independent, voice-first desktop AI assistant with an original Sakura-inspired visual design. It is an unofficial fan-inspired project, not affiliated with Sword Art Online or its rights holders. It is not a medical or mental-health counselling service.
+
+## Interface preview
+
+![Yui desktop with sample system data](assets/yui-preview.png)
 
 ## Features
 - German speech recognition (multilingual Whisper), local Windows speech synthesis and a Yui wake word.
@@ -36,3 +40,4 @@ The Python module and API route names are retained for runtime and configuration
 OpenYui is derived from [OpenUltron](https://github.com/codeWithNitish01/OpenUltron), originally created by Nitish, which is itself based on OpenJarvis. The project is distributed under Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for required copyright and third-party notices.
 
 The OpenYui branding, original mascot, German integration and local PC/Codex extensions are modifications of the original project.
+
