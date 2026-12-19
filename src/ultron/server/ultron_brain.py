@@ -1,4 +1,3 @@
-# Modified by OpenYui contributors, December 2026.
 """Yui brain: chat via OmniRoute with Gmail tools, shared by voice + Telegram.
 
 The model may *read* mail and *draft* mail. It can never send: a draft is
@@ -2127,6 +2126,7 @@ def ultron_stats(request: Request) -> dict[str, Any]:
 
     return {
         "screen_monitor": realtime_screen.metrics(),
+        "context_memory": __import__("ultron.yui_memory", fromlist=["stats"]).stats(),
         **machine_stats(),
         **self_dev.board(),
         "activity": self_dev.activity(),

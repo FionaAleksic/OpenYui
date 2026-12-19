@@ -1,4 +1,3 @@
-// Modified by OpenYui contributors, December 2026.
 import type { ModelInfo, SavingsData, ServerInfo } from '../types';
 import { serializeToolCallArguments } from './tool-call';
 import { timeZoneHeaders } from './timezone';
@@ -1062,6 +1061,15 @@ export interface MemorySearchResult {
 export interface MemoryStats {
   entries: number;
   backend: string;
+  context?: {
+    enabled: boolean;
+    vault_available: boolean;
+    entries: number | null;
+    sources: Record<string, boolean>;
+    graphify_enabled: boolean;
+    graphify?: { status: string; nodes: number; edges: number };
+    last_error?: string | null;
+  } | null;
   [key: string]: unknown;
 }
 

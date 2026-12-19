@@ -1,4 +1,3 @@
-# Modified by OpenYui contributors, December 2026.
 """Yui desktop app: a tray icon that keeps Yui running in the background
 and listening in the selected wake-word or direct mode.
 
@@ -38,7 +37,7 @@ from urllib.parse import urlparse
 import httpx
 import numpy as np
 
-from ultron import voice_id
+from ultron import voice_id, yui_memory
 from ultron.core.paths import get_config_dir
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -476,6 +475,14 @@ class Brain:
         self._general_busy = threading.Lock()
 
     def ask(self, text: str, on_text=None) -> str:
+        local_memory = yui_memory.answer(text)
+        if local_memory is not None:
+            self.mouth.stop()
+            self.mouth.say(local_memory)
+            yui_memory.submit("conversation-user", text)
+            # Do not keep retrieved private snippets in cloud-bound conversation history.
+            return local_memory
+        yui_memory.submit("conversation-user", text)
         from ultron.server import fiona_tools
         from ultron.fast_voice import is_simple_question
         intent = fiona_tools.intent(text)
@@ -538,6 +545,7 @@ class Brain:
             self.mouth.say(_persona(pending))
         # History goes back to the cloud, so it keeps "my creator" (no name).
         self.history.append({"role": "assistant", "content": "[Lokale Bildschirmantwort]" if private_screen else full.strip()})
+        yui_memory.submit("conversation-assistant", full)
         return full
 
 
@@ -590,6 +598,7 @@ class Ears:
         self.app = app
         self.restart = threading.Event()
         self.fast_model = None
+        self.memory_mic = None
 
     def _models(self):
         from faster_whisper import WhisperModel
@@ -626,6 +635,13 @@ class Ears:
         if _LANG == "de":
             fast_path = Path(os.getenv("YUI_VOSK_MODEL", str(HOME_DIR / "vosk-model-small-de-0.15")))
             self.fast_model = fast_voice.load_model(fast_path)
+        from ultron.yui_audio_memory import AmbientMic, desktop_loopback
+        if self.fast_model is not None:
+            self.memory_mic = AmbientMic(self.fast_model, lambda: bool(
+                self.app.s["listening"] and not self.app.hud_listening and not self.app.mouth.speaking))
+            threading.Thread(target=desktop_loopback, args=(
+                self.fast_model, lambda: bool(self.app.s["listening"]),
+                lambda: self.app.mouth.speaking), daemon=True, name="yui-desktop-audio").start()
         log.info("Ears ready; direct=%s; fast_screen=%s", bool(self.app.s.get("direct_listening", False)), self.fast_model is not None)
         voice_id.ensure_model()  # first start: fetch it now, for the voice setup
         while True:
@@ -659,6 +675,12 @@ class Ears:
                 except Exception:
                     log.warning("Audio reset failed", exc_info=True)
 
+    def _read_chunk(self, stream):
+        chunk = stream.read(CHUNK)[0][:, 0]
+        if self.memory_mic is not None:
+            self.memory_mic.feed(chunk)
+        return chunk
+
     def _loop(self, stream, wake, stt) -> None:
         s = self.app.s
         mouth = self.app.mouth
@@ -667,7 +689,7 @@ class Ears:
         # loudness bar, and Whisper hears nothing without it.
         pre: collections.deque = collections.deque(maxlen=5)
         while not self.restart.is_set():
-            chunk = stream.read(CHUNK)[0][:, 0]
+            chunk = self._read_chunk(stream)
             if not s["listening"] or self.app.hud_listening:
                 self.app.set_state("paused")
                 continue
@@ -693,7 +715,7 @@ class Ears:
                 # Up to 1.6 s, or until 0.48 s of silence. Staying in needs a lower bar than
                 # getting in: a quiet laptop mic dips below the trigger level mid-word.
                 while len(frames) < 20 and quiet < 6:
-                    c = stream.read(CHUNK)[0][:, 0]
+                    c = self._read_chunk(stream)
                     frames.append(c)
                     lv = float(np.sqrt(np.mean(c.astype(np.float32) ** 2)))
                     peak = max(peak, lv)
@@ -740,7 +762,7 @@ class Ears:
         voiced = bool(frames)
         fast_text = None
         fast_decoder = None
-        if self.fast_model is not None and not wake_word and s.get("direct_listening"):
+        if self.fast_model is not None:
             try:
                 from ultron.fast_voice import StreamingScreenVoice
                 fast_decoder = StreamingScreenVoice(self.fast_model, SR)
@@ -752,7 +774,7 @@ class Ears:
             if not s["listening"] or self.app.hud_listening or self.restart.is_set():
                 self.app.set_state("paused")
                 return
-            chunk = stream.read(CHUNK)[0][:, 0]
+            chunk = self._read_chunk(stream)
             frames.append(chunk)
             if fast_decoder is not None:
                 try:
@@ -1222,7 +1244,10 @@ class UltronApp:
         self.state = state
         report_state(state)
         self.icon.icon = self._image(self.COLORS[state])
-        self.icon.title = ("Yui: direktes Zuhören aktiv" if state == "idle" and self.s.get("direct_listening") else self.TIPS[state])
+        memory_sources = [label for source, label in (("mic", "Mikrofon"), ("desktop-audio", "Desktop-Audio"))
+                          if yui_memory.allowed(source) and self.s.get("listening")]
+        base_tip = ("Yui: direktes Zuhören aktiv" if state == "idle" and self.s.get("direct_listening") else self.TIPS[state])
+        self.icon.title = base_tip + (" | Textaufzeichnung: " + ", ".join(memory_sources) if memory_sources else "")
 
     def _events(self) -> None:
         """Speak reminders / morning brief and pause while the HUD listens."""
@@ -1294,6 +1319,24 @@ class UltronApp:
 
         return fn
 
+    def _toggle_memory(self, key: str):
+        def fn(_icon, _item):
+            on = not bool(yui_memory.config(refresh=True).get(key))
+            consent = False
+            if on and key in {"mic_enabled", "desktop_audio_enabled"}:
+                consent = ctypes.windll.user32.MessageBoxW(
+                    None, "Yui schreibt ab jetzt Sprache dieser Quelle lokal in deinen Vault. "
+                    "Sind alle Personen, deren Sprache erfasst wird, damit einverstanden? "
+                    "Schalte die Quelle aus, sobald das nicht mehr zutrifft.",
+                    "Yui – Audio-Gedächtnis", 0x24 | 0x40000
+                ) == 6
+                if not consent:
+                    return
+            yui_memory.set_setting(key, on, consent=consent)
+            if self.icon is not None:
+                self.icon.notify(("Aktiviert" if on else "Deaktiviert") + ": " + key, "Yui Gedächtnis")
+        return fn
+
     def menu(self):
         import pystray
         from pystray import MenuItem as Item
@@ -1329,6 +1372,16 @@ class UltronApp:
                 self._toggle("private_voice"),
                 checked=lambda _i: self.s["private_voice"],
             ),
+            Item("Gedächtnis", pystray.Menu(
+                Item("Textgedächtnis aktiv", self._toggle_memory("enabled"),
+                     checked=lambda _i: bool(yui_memory.config().get("enabled"))),
+                Item("Bildschirm-Beschreibungen speichern", self._toggle_memory("screen_enabled"),
+                     checked=lambda _i: bool(yui_memory.config().get("screen_enabled"))),
+                Item("Mikrofon-Transkripte (Freigabe erforderlich)", self._toggle_memory("mic_enabled"),
+                     checked=lambda _i: yui_memory.allowed("mic")),
+                Item("Desktop-Audio-Transkripte (Freigabe erforderlich)", self._toggle_memory("desktop_audio_enabled"),
+                     checked=lambda _i: yui_memory.allowed("desktop-audio")),
+            )),
             Item("Microphone", pystray.Menu(*mics)),
             Item(
                 "Start with Windows",

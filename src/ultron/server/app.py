@@ -490,6 +490,12 @@ def create_app(
     ultron_voice.warm()  # first spoken reply otherwise waits on scipy's import
     app_tracker.start()  # Windows app-usage sampler (app names only, local DB)
     assistant_tools.start()  # reminders + daily morning brief
+    from ultron import yui_memory
+    from ultron.server import realtime_screen
+    if yui_memory.config().get("enabled"):
+        yui_memory.start_graph_worker()
+        if yui_memory.config().get("screen_autostart") and yui_memory.allowed("screen"):
+            realtime_screen.monitor("start")
     include_all_routes(app)
 
     # Restore SendBlue channel bindings from database on startup

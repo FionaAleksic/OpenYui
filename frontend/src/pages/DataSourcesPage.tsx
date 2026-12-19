@@ -1,4 +1,3 @@
-// Modified by OpenYui contributors, December 2026.
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { motion } from 'motion/react';
 import { useAppStore } from '../lib/store';
@@ -2087,6 +2086,37 @@ function MemorySection() {
             </div>
           )}
         </div>
+        {stats?.context && (
+          <div className="mt-4 pt-3 space-y-2 border-t" style={{ borderColor: 'var(--color-border)' }}>
+            <h4 className="text-sm font-semibold">Yui · Lokales Gedächtnis</h4>
+            <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+              Obsidian-Vault {stats.context.vault_available ? 'verbunden' : 'nicht erreichbar'} · {stats.context.entries ?? 0} Markdown-Einträge
+            </p>
+            <div className="flex flex-wrap gap-3 text-xs">
+              {([
+                ['conversation-user', 'Gespräch'],
+                ['screen', 'Bildschirm'],
+                ['mic', 'Mikrofon-Kontext'],
+                ['desktop-audio', 'Desktop-Audio'],
+              ] as const).map(([source, label]) => (
+                <span key={source} style={{ color: stats.context?.sources[source] ? 'var(--color-success)' : 'var(--color-text-tertiary)' }}>
+                  {label}: {stats.context?.sources[source] ? 'freigegeben' : 'aus'}
+                </span>
+              ))}
+            </div>
+            <p className="text-xs" style={{ color: 'var(--color-text-secondary)' }}>
+              Graphify: {stats.context.graphify?.status === 'ready'
+                ? <>{stats.context.graphify.nodes} Knoten · {stats.context.graphify.edges} Beziehungen</>
+                : stats.context.graphify?.status === 'indexing' ? 'wird lokal aktualisiert'
+                  : stats.context.graphify?.status === 'error' ? 'Indexierung fehlgeschlagen'
+                    : stats.context.graphify_enabled ? 'wartet auf Indexierung' : 'aus'}
+            </p>
+            {stats.context.last_error && <p role="alert" className="text-xs" style={{ color: 'var(--color-error)' }}>Speicherfehler: {stats.context.last_error}</p>}
+            <p className="text-xs" style={{ color: 'var(--color-text-tertiary)' }}>
+              Quellen und Freigaben lassen sich im Yui-Tray unter Gedächtnis ändern.
+            </p>
+          </div>
+        )}
       </div>
 
       {/* Search */}

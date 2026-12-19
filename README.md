@@ -19,6 +19,14 @@ OpenYui is an independent, voice-first desktop AI assistant with a holographic n
 
 Screen observation is opt-in, runs until stopped, and does not record video. Capture and frame-change measurements target 60 Hz; the DXcam native capture thread keeps a small ring buffer and two independent local vision workers (configurable via YUI_VISION_WORKERS, 1–4) process distinct recent images, with no request backlog. The optional direct-listening mode skips the wake word in the desktop tray; the German streaming recognizer can reduce the pause for exact read-only screen and conservative knowledge questions to 240 ms, subject to recognition confidence and owner verification; enable it only if you want spoken phrases to become requests. Disable the microphone in the tray to stop listening. Cached descriptions identify their age; fresh semantic analysis and voice input/output cannot be guaranteed within 50 ms. Codex suggestions must be reviewed; it does not automatically modify its own source from the review command.
 
+## Local context memory
+
+Yui can journal explicitly addressed conversations and concise local screen descriptions as Markdown in an existing Obsidian vault. A locally stored SQLite FTS5 index supports immediate keyword retrieval; Graphify periodically extracts a graph from only the dedicated Yui journal using an explicitly local Ollama backend. The graph and journal are kept in the vault. No raw microphone or screen recording is retained.
+
+Enable persistent ambient microphone and Windows playback transcription separately from the Yui tray (Gedächtnis). These sources require informed consent of everyone being captured; turn them off before recording other people without consent. Transcription runs offline with the German Vosk model. Recognizable credentials are excluded, but automated redaction cannot guarantee that all sensitive content is detected. Do not enable ambient memory when handling confidential material. The microphone listening switch stops both audio context sources. Screen monitoring has its own stop control.
+
+To configure, create a local file named 'yui-memory.json' inside your existing Yui configuration directory (never commit it or the vault). Fields: 'vault_root' (existing local path), 'enabled', 'screen_enabled', 'screen_autostart', 'mic_enabled', 'desktop_audio_enabled', 'all_participants_consented', 'graphify_enabled', 'graphify_exe', and 'graphify_model'. Optional dependencies: 'PyAudioWPatch' for Windows loopback, 'graphifyy[ollama]' in a dedicated environment for local semantic indexing. Graphify 0.9.131 was verified with Ollama. The Memory tab displays context sources and graph status. Native memory requires Rust and the project extension built in the same Python environment.
+
 ## Development
 Python 3.12+, Node.js 22.22+ and uv are required. On Windows, Ollama or an OpenAI-compatible local gateway can provide inference.
 

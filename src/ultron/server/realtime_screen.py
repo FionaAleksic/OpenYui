@@ -179,6 +179,8 @@ def _semantic(stop):
                             _state["semantic_count"] += 1
                             _state["semantic_latency_ms"] = round((time.perf_counter()-started)*1000, 1)
                             _state["error"] = None
+                            from ultron import yui_memory
+                            yui_memory.submit("screen", result)
             except Exception as exc:
                 with _lock:
                     if not stop.is_set() and stop is _session and at >= _summary_at:

@@ -252,9 +252,19 @@ def memory_store(req: MemoryStoreRequest, request: Request):
 @memory_router.post("/search")
 def memory_search(req: MemorySearchRequest, request: Request):
     """Search memory for relevant content."""
-    backend = _get_memory_backend(request)
+    from ultron import phone_link, yui_memory
+    local_rows = []
+    if phone_link.is_local(request.headers) and yui_memory.config().get("enabled"):
+        local_rows = [{"content": body, "score": 1.0, "metadata": {"source": src, "timestamp": ts}}
+                      for ts, src, body in yui_memory.search(req.query, req.top_k)]
+    try:
+        backend = _get_memory_backend(request)
+    except HTTPException:
+        if local_rows:
+            return {"results": local_rows}
+        raise
     if backend is None:
-        return {"results": []}
+        return {"results": local_rows}
     try:
         results = backend.retrieve(req.query, top_k=req.top_k)
         items = [
@@ -265,21 +275,31 @@ def memory_search(req: MemorySearchRequest, request: Request):
             }
             for r in results
         ]
-        return {"results": items}
+        return {"results": (local_rows + items)[:req.top_k]}
     except Exception as exc:
+        if local_rows:
+            return {"results": local_rows}
         raise HTTPException(status_code=500, detail=str(exc))
 
 
 @memory_router.get("/stats")
 def memory_stats(request: Request):
     """Get memory backend statistics."""
-    backend = _get_memory_backend(request)
+    from ultron import phone_link, yui_memory
+    context = yui_memory.stats() if phone_link.is_local(request.headers) and yui_memory.config().get("enabled") else None
+    try:
+        backend = _get_memory_backend(request)
+    except HTTPException:
+        if context:
+            return {"entries": context["entries"] or 0, "backend": "Yui Markdown + FTS5 (native unavailable)", "context": context}
+        raise
     if backend is None:
         return {"entries": 0, "backend": "none", "status": "not_configured"}
     try:
         return {
-            "entries": backend.count(),
-            "backend": getattr(backend, "backend_id", "unknown"),
+            "entries": backend.count() + ((context["entries"] or 0) if context else 0),
+            "backend": getattr(backend, "backend_id", "unknown") + (" + Yui Markdown/FTS5" if context else ""),
+            "context": context,
         }
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
