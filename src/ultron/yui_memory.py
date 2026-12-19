@@ -245,11 +245,18 @@ def answer(text: str) -> str | None:
         return "Das lokale Gedächtnis ist momentan ausgeschaltet."
     # Never send retrieved private context to a remote language model.
     src = "screen" if re.search(r"\bgesehen\b", text, re.I) else None
-    if re.search(r"\b(?:gehört|gehoert)\b", text, re.I):
-        src = "mic" if allowed("mic") else "desktop-audio" if allowed("desktop-audio") else "conversation-user"
+    heard = bool(re.search(r"\b(?:gehört|gehoert)\b", text, re.I))
+    if re.search(r"\b(?:desktop.audio|systemaudio|pc.audio)\b", text, re.I):
+        src = "desktop-audio"
+    elif re.search(r"\bmikrofon\b", text, re.I):
+        src = "mic"
     if re.search(r"\bgesagt\b", text, re.I):
         src = "conversation-user"
-    hits = search(text, limit=3, source=src)
+    if heard and src is None:
+        hits = sorted(search(text, limit=3, source="mic") + search(text, limit=3, source="desktop-audio")
+                      + search(text, limit=3, source="conversation-user"), key=lambda row: row[0], reverse=True)[:3]
+    else:
+        hits = search(text, limit=3, source=src)
     if not hits:
         related = graph_related(text)
         if related:
@@ -272,6 +279,17 @@ def stats() -> dict:
     return {"enabled": bool(c.get("enabled")), "vault_available": bool(c.get("vault_root") and Path(c["vault_root"]).is_dir()),
             "sources": {s: allowed(s) for s in sorted(SOURCES)}, "entries": count,
             "graphify_enabled": bool(c.get("graphify_enabled")), "graphify": dict(_GRAPH_INFO), "queue_size": _QUEUE.qsize(), **_COUNTERS}
+
+
+def _export_obsidian(exe: Path, root: Path, graph: Path, env: dict):
+    result = subprocess.run([str(exe), "export", "obsidian", "--graph", str(graph),
+                             "--dir", str(root / "Graphify")],
+                            env=env, cwd=str(root), stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, timeout=60,
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _GRAPH_INFO["obsidian_export"] = "ready" if result.returncode == 0 else "error"
+    if result.returncode:
+        log.warning("Graphify Obsidian export failed: %s", result.returncode)
 
 
 def _graph_worker():
@@ -308,6 +326,7 @@ def _graph_worker():
                     if result.returncode == 0:
                         previous = stamp
                         _load_graph(graph)
+                        _export_obsidian(exe, root, graph, env)
                         log.info("Graphify updated local Yui journal")
                     else:
                         _GRAPH_INFO["status"] = "error"

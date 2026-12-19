@@ -21,7 +21,7 @@ Screen observation is opt-in, runs until stopped, and does not record video. Cap
 
 ## Local context memory
 
-Yui can journal explicitly addressed conversations and concise local screen descriptions as Markdown in an existing Obsidian vault. A locally stored SQLite FTS5 index supports immediate keyword retrieval; Graphify periodically extracts a graph from only the dedicated Yui journal using an explicitly local Ollama backend. The graph and journal are kept in the vault. No raw microphone or screen recording is retained.
+Yui can journal explicitly addressed conversations and concise local screen descriptions as Markdown in an existing Obsidian vault. A locally stored SQLite FTS5 index supports immediate keyword retrieval; Graphify periodically extracts a graph from only the dedicated Yui journal using an explicitly local Ollama backend. The graph and journal are kept in the vault; Graphify exports linked Markdown concept notes and an Obsidian Canvas into the Graphify subdirectory after successful updates. No raw microphone or screen recording is retained.
 
 Enable persistent ambient microphone and Windows playback transcription separately from the Yui tray (Gedächtnis). These sources require informed consent of everyone being captured; turn them off before recording other people without consent. Transcription runs offline with the German Vosk model. Recognizable credentials are excluded, but automated redaction cannot guarantee that all sensitive content is detected. Do not enable ambient memory when handling confidential material. The microphone listening switch stops both audio context sources. Screen monitoring has its own stop control.
 

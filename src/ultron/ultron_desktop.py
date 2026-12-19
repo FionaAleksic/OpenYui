@@ -73,7 +73,7 @@ _STOP = re.compile(
     r"^\W*(stop|stopp|halt|warte|ruhe|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
 )
 # ponytail: speech-to-text spellings of "Yui"; add more here if it misses you.
-_ULTRON = r"(yui|yuyi|jui|yu i|ju i|ultron)"
+_ULTRON = r"(yui|yuyi|jui|yu i|ju i|youi|jüi)"
 _WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok)?\W*" + _ULTRON + r"\b\W*", re.I)
 _WAKE_ANY = re.compile(
     r"\b" + _ULTRON + r"\b", re.I
@@ -1498,7 +1498,7 @@ if __name__ == "__main__":
         )
         assert (
             _WAKE_PREFIX.match(" He Yui")
-            and _WAKE_PREFIX.match("Altron.")
+            and _WAKE_PREFIX.match("Jui.")
             and not _WAKE_PREFIX.match("Ultraviolet light")
         )
         assert _HALLUCINATION.match("Thank you.") and not _HALLUCINATION.match(

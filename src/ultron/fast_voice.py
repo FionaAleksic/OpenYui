@@ -52,12 +52,16 @@ def is_simple_question(text: str) -> bool:
 
 
 def quick_question(result: dict) -> str | None:
+    text = re.sub(r"^\s*(?:(?:hey|hi|ok|okay)\s+)?(?:yui|yuyi|jui|yu i|ju i)\b\s*",
+                  "", str(result.get("text", "")), flags=re.I)
+    result = {**result, "text": text}
     screen = screen_question(result)
     if screen:
         return screen
     text = str(result.get("text", "")).strip()
     words = result.get("result") or []
-    if not words or not is_simple_question(text):
+    from ultron import yui_memory
+    if not words or not (is_simple_question(text) or yui_memory.is_query(text)):
         return None
     confs = [float(word.get("conf", 0.0)) for word in words]
     if min(confs) < 0.65 or sum(confs)/len(confs) < 0.86:

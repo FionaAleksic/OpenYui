@@ -31,6 +31,7 @@ class AmbientMic:
     def _run(self):
         from vosk import KaldiRecognizer
         rec = None
+        started = 0.0
         while True:
             try:
                 data = self.q.get(timeout=.25)
@@ -44,10 +45,17 @@ class AmbientMic:
             try:
                 if rec is None:
                     rec = KaldiRecognizer(self.model, 16000)
+                    started = time.monotonic()
                 if rec.AcceptWaveform(data):
                     msg = json.loads(rec.Result()).get("text", "").strip()
                     if msg:
                         yui_memory.submit("mic", msg)
+                    started = time.monotonic()
+                elif time.monotonic() - started >= 15:
+                    msg = json.loads(rec.FinalResult()).get("text", "").strip()
+                    if msg:
+                        yui_memory.submit("mic", msg)
+                    rec = None
             except Exception as exc:
                 rec = None
                 log.warning("Mic transcription unavailable: %s", type(exc).__name__)
@@ -73,12 +81,16 @@ def desktop_loopback(model, active, is_speaking):
                              input=True, input_device_index=int(dev["index"]),
                              frames_per_buffer=chunk)
             log.info("Local desktop audio transcript stream active")
-            rec = KaldiRecognizer(model, 16000)
+            rec = None
+            started = 0.0
             while active() and yui_memory.allowed("desktop-audio"):
                 raw = stream.read(chunk, exception_on_overflow=False)
                 if is_speaking():
-                    rec = KaldiRecognizer(model, 16000)
+                    rec = None
                     continue
+                if rec is None:
+                    rec = KaldiRecognizer(model, 16000)
+                    started = time.monotonic()
                 mono = np.frombuffer(raw, dtype=np.int16).reshape(-1, channels).mean(axis=1)
                 if rate != 16000:
                     n = max(1, round(len(mono) * 16000 / rate))
@@ -87,6 +99,12 @@ def desktop_loopback(model, active, is_speaking):
                     msg = json.loads(rec.Result()).get("text", "").strip()
                     if msg:
                         yui_memory.submit("desktop-audio", msg)
+                    started = time.monotonic()
+                elif time.monotonic() - started >= 15:
+                    msg = json.loads(rec.FinalResult()).get("text", "").strip()
+                    if msg:
+                        yui_memory.submit("desktop-audio", msg)
+                    rec = None
         except Exception as exc:
             log.warning("Desktop audio transcription unavailable: %s", type(exc).__name__)
             time.sleep(3)
