@@ -17,7 +17,7 @@ OpenYui is an independent, voice-first desktop AI assistant with a holographic n
 - Optional read-only Codex source review using a locally configured model provider.
 - Owner voice verification and existing confirmation controls.
 
-Screen observation is opt-in, runs until stopped, and does not record video. Capture and frame-change measurements target 60 Hz; a separate local vision model processes only the newest available image, with no queue. Cached descriptions identify their age; fresh semantic analysis and voice input/output cannot be guaranteed within 50 ms. Codex suggestions must be reviewed; it does not automatically modify its own source from the review command.
+Screen observation is opt-in, runs until stopped, and does not record video. Capture and frame-change measurements target 60 Hz; the DXcam native capture thread keeps a small ring buffer and two independent local vision workers (configurable via YUI_VISION_WORKERS, 1–4) process distinct recent images, with no request backlog. The optional direct-listening mode skips the wake word in the desktop tray; the German streaming recognizer can reduce the pause for exact read-only screen and conservative knowledge questions to 240 ms, subject to recognition confidence and owner verification; enable it only if you want spoken phrases to become requests. Disable the microphone in the tray to stop listening. Cached descriptions identify their age; fresh semantic analysis and voice input/output cannot be guaranteed within 50 ms. Codex suggestions must be reviewed; it does not automatically modify its own source from the review command.
 
 ## Development
 Python 3.12+, Node.js 22.22+ and uv are required. On Windows, Ollama or an OpenAI-compatible local gateway can provide inference.
@@ -29,6 +29,11 @@ uv sync
 # Optional continuous Windows desktop capture:
 uv pip install dxcam==0.3.0
 ollama pull qwen3-vl:2b-instruct
+ollama pull qwen3.5:2b
+# Optional local German streaming recognition for fast read-only screen questions:
+uv pip install vosk==0.3.45
+# Download vosk-model-small-de-0.15 from https://alphacephei.com/vosk/models
+# and set YUI_VOSK_MODEL to its extracted model directory.
 cd frontend
 npm ci
 npm run build

@@ -1,6 +1,6 @@
 # Modified by OpenYui contributors, December 2026.
 """Yui desktop app: a tray icon that keeps Yui running in the background
-and always listening for "Yui".
+and listening in the selected wake-word or direct mode.
 
 Run:  .venv\\Scripts\\pythonw.exe -m ultron.ultron_desktop
 (the tray menu can also make it start with Windows).
@@ -9,8 +9,8 @@ Privacy by design:
 - Microphone audio never leaves this PC. The wake word (openWakeWord) and
   speech-to-text (faster-whisper) both run locally. Only the sentence you say
   after "Yui" is sent, as text, to the Yui server on 127.0.0.1.
-- After a reply Yui listens for a follow-up for a few seconds only, so
-  nearby conversation isn't transcribed and sent to the cloud.
+- Direct listening is optional; recognized speech may be sent as text to
+  the configured assistant model. Disable the microphone or use wake mode.
 - "Private voice" in the tray speaks with the offline Windows voice, so reply
   text isn't sent to Microsoft's online neural voice either.
 - The mic pauses while the HUD page is listening (no double answers), and
@@ -59,18 +59,19 @@ _LANG = os.environ.get("ULTRON_LANGUAGE", "en")
 
 _DEFAULTS = {
     "listening": True,
+    "direct_listening": False,  # explicit opt-in via the tray
     "private_voice": False,
     "mic": "",
     "voice": "",  # "" = Yui voice
     "wake_threshold": 0.5,
     "follow_up_s": 8,
-    "pause_s": 1.1,
+    "pause_s": 0.65,
 }
 _HALLUCINATION = re.compile(
     r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
 )
 _STOP = re.compile(
-    r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
+    r"^\W*(stop|stopp|halt|warte|ruhe|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
 )
 # ponytail: speech-to-text spellings of "Yui"; add more here if it misses you.
 _ULTRON = r"(yui|yuyi|jui|yu i|ju i|ultron)"
@@ -78,7 +79,7 @@ _WAKE_PREFIX = re.compile(r"^\W*(hey|hi|he|okay|ok)?\W*" + _ULTRON + r"\b\W*", r
 _WAKE_ANY = re.compile(
     r"\b" + _ULTRON + r"\b", re.I
 )  # detection: "Yui" anywhere in the burst
-_STT_HINTS = "Yui, bug bounty, recon, scope, findings, Telegram, Gmail, calendar, reminder, YouTube, Chrome."
+_STT_HINTS = ("Yui, Fiona, Bildschirm, Spotify, was siehst du, Bildschirmbeobachtung, Kalender, Erinnerung, Deutsch." if _LANG == "de" else "Yui, Telegram, Gmail, calendar, YouTube, Chrome.")
 _VIRTUAL = re.compile(
     r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I
 )
@@ -89,7 +90,7 @@ _VIRTUAL = re.compile(
 
 def load_settings() -> dict:
     try:
-        s = {**_DEFAULTS, **json.loads(SETTINGS.read_text(encoding="utf-8"))}
+        s = {**_DEFAULTS, **json.loads(SETTINGS.read_text(encoding="utf-8-sig"))}
         if s["voice"] == "en-GB-RyanNeural":  # the old Yui voice -> Yui's
             s["voice"] = ""
         return s
@@ -471,8 +472,29 @@ class Brain:
     def __init__(self, mouth: Mouth):
         self.mouth = mouth
         self.history: list[dict] = []
+        self._local_http = httpx.Client(timeout=180, trust_env=False)
+        self._general_busy = threading.Lock()
 
     def ask(self, text: str, on_text=None) -> str:
+        from ultron.server import fiona_tools
+        from ultron.fast_voice import is_simple_question
+        intent = fiona_tools.intent(text)
+        if (intent and intent[0] == "screen_monitor") or is_simple_question(text):
+            # A local quick answer should not wait behind an old cloud request.
+            self.mouth.stop()
+            return self._ask(text, on_text)
+        if not self._general_busy.acquire(blocking=False):
+            log.info("General request already in progress; no backlog")
+            return ""
+        try:
+            return self._ask(text, on_text)
+        finally:
+            self._general_busy.release()
+
+    def _ask(self, text: str, on_text=None) -> str:
+        from ultron.server import fiona_tools
+        intent = fiona_tools.intent(text)
+        private_screen = bool(intent and intent[0] == "screen_monitor")
         self.history.append({"role": "user", "content": text})
         messages = [
             {"role": "system", "content": self.SYSTEM},
@@ -483,19 +505,26 @@ class Brain:
             },
             *self.history[-12:],
         ]
+        if private_screen:
+            messages = [{"role": "user", "content": text}]
         gen = self.mouth.gen
         full = pending = ""
         try:
-            with httpx.stream(
+            request_started = time.perf_counter()
+            first = True
+            with self._local_http.stream(
                 "POST",
                 f"{API}/v1/ultron/reply/stream",
-                timeout=180,
                 json={"conversation_id": "desktop", "messages": messages},
             ) as r:
                 r.raise_for_status()
                 for delta in r.iter_text():
                     if gen != self.mouth.gen:  # interrupted
                         break
+                    if first and delta:
+                        log.info("First response text: %.1f ms; screen=%s",
+                                 (time.perf_counter()-request_started)*1000, private_screen)
+                        first = False
                     full += delta
                     pending += delta
                     while m := re.match(r"^([\s\S]*?[.!?…।])(\s+)", pending):
@@ -508,7 +537,7 @@ class Brain:
         if gen == self.mouth.gen:
             self.mouth.say(_persona(pending))
         # History goes back to the cloud, so it keeps "my creator" (no name).
-        self.history.append({"role": "assistant", "content": full.strip()})
+        self.history.append({"role": "assistant", "content": "[Lokale Bildschirmantwort]" if private_screen else full.strip()})
         return full
 
 
@@ -560,6 +589,7 @@ class Ears:
     def __init__(self, app: UltronApp):
         self.app = app
         self.restart = threading.Event()
+        self.fast_model = None
 
     def _models(self):
         from faster_whisper import WhisperModel
@@ -571,6 +601,7 @@ class Ears:
             os.environ.get("ULTRON_DESKTOP_STT", "base" if _LANG == "de" else "base.en"),
             device="cpu",
             compute_type="int8",
+            cpu_threads=4,
         )
         return wake, stt
 
@@ -584,14 +615,18 @@ class Ears:
             without_timestamps=True,
         )
         heard = " ".join(seg.text for seg in segs)
-        log.info("Burst: %r", heard.strip()[:80])
+        log.info("Wake probe: %d characters; match=%s", len(heard.strip()), bool(_WAKE_ANY.search(heard)))
         return heard
 
     def run(self) -> None:
         import sounddevice as sd
 
         wake, stt = self._models()
-        log.info("Ears ready")
+        from ultron import fast_voice
+        if _LANG == "de":
+            fast_path = Path(os.getenv("YUI_VOSK_MODEL", str(HOME_DIR / "vosk-model-small-de-0.15")))
+            self.fast_model = fast_voice.load_model(fast_path)
+        log.info("Ears ready; direct=%s; fast_screen=%s", bool(self.app.s.get("direct_listening", False)), self.fast_model is not None)
         voice_id.ensure_model()  # first start: fetch it now, for the voice setup
         while True:
             self.restart.clear()
@@ -645,8 +680,11 @@ class Ears:
             # While Yui talks (and for the room's echo just after) its own voice reaches the
             # mic, so only a much louder voice counts.
             echoing = mouth.speaking or time.time() - mouth.last_spoke < 0.6
-            loud = level > max(noise * (6 if echoing else 3), 500)
-            if follow and loud:
+            direct = bool(s.get("direct_listening", False))
+            loud = level > max(noise * (6 if echoing else 3), 500 if echoing else 400)
+            # Direct mode is explicitly enabled by the user. Do not send ambient
+            # speech during TTS echo; retain the existing owner check in _hear.
+            if (follow or (direct and not echoing)) and loud:
                 self.app.set_state("hearing")
                 self._hear(stream, stt, [*pre, chunk], noise, wake_word=False)
                 pre.clear()
@@ -700,14 +738,43 @@ class Ears:
         s = self.app.s
         start = last_voice = time.time()
         voiced = bool(frames)
+        fast_text = None
+        fast_decoder = None
+        if self.fast_model is not None and not wake_word and s.get("direct_listening"):
+            try:
+                from ultron.fast_voice import StreamingScreenVoice
+                fast_decoder = StreamingScreenVoice(self.fast_model, SR)
+                for frame in frames:
+                    fast_decoder.feed(frame)
+            except Exception:
+                fast_decoder = None
         while time.time() - start < 20:
+            if not s["listening"] or self.app.hud_listening or self.restart.is_set():
+                self.app.set_state("paused")
+                return
             chunk = stream.read(CHUNK)[0][:, 0]
             frames.append(chunk)
+            if fast_decoder is not None:
+                try:
+                    fast_decoder.feed(chunk)
+                except Exception:
+                    fast_decoder = None
             if float(np.sqrt(np.mean(chunk.astype(np.float32) ** 2))) > max(
-                noise * 2.5, 400
+                noise * 2.5, 180
             ):
                 last_voice, voiced = time.time(), True
-            if voiced and time.time() - last_voice > s["pause_s"]:
+            silence = time.time() - last_voice
+            if fast_decoder is not None and voiced and silence >= 0.24:
+                # Finalize once after 240 ms of quiet. Only a high-confidence exact
+                # read-only screen or self-contained knowledge question may skip Whisper.
+                try:
+                    fast_text = fast_decoder.finish()
+                except Exception:
+                    fast_text = None
+                fast_decoder = None
+                if fast_text:
+                    break
+            if voiced and silence > s["pause_s"]:
                 break
             if not voiced and time.time() - start > 5:
                 self.app.set_state("idle")
@@ -717,27 +784,34 @@ class Ears:
                 return
         audio = np.concatenate(frames).astype(np.float32) / 32768.0
         self.app.set_state("thinking")
-        # beam 5 + the words Yui hears most: as fast as greedy here, fewer mishearings
-        # ("bug boundary"). For more accuracy set ULTRON_DESKTOP_STT=small (about 4x slower on CPU).
-        segs, _ = stt.transcribe(
-            audio,
-            language=_LANG,
-            beam_size=5,
-            vad_filter=True,
-            initial_prompt=_STT_HINTS,
-            hotwords=os.environ.get("ULTRON_STT_HOTWORDS", "").strip() or None,
-        )
-        text = " ".join(seg.text for seg in segs).strip()
+        decode_start = time.perf_counter()
+        if fast_text:
+            text = fast_text
+        else:
+            segs, _ = stt.transcribe(
+                audio, language=_LANG, beam_size=2, vad_filter=True,
+                initial_prompt=_STT_HINTS,
+                hotwords=os.environ.get("ULTRON_STT_HOTWORDS", "").strip() or None,
+            )
+            text = " ".join(seg.text for seg in segs).strip()
+        log.info("Decode: %.1f ms; silence: %.1f ms; fast_voice=%s",
+                 (time.perf_counter()-decode_start)*1000,
+                 (time.time()-last_voice)*1000, bool(fast_text))
         text = _WAKE_PREFIX.sub("", text).strip()
-        log.info("Heard: %s", text[:200])
+        log.info("Speech decoded: %d characters; direct=%s", len(text), bool(s.get("direct_listening")))
+        if not s["listening"] or self.app.hud_listening or self.restart.is_set():
+            self.app.set_state("paused")
+            return
         if not text or _HALLUCINATION.match(text):
             if wake_word:
                 self.app.mouth.say("Ja, ich höre zu.")
                 self.app.conversing = True
             return
+        verify_start = time.perf_counter()
         if not voice_id.is_owner(audio):
             log.info("Ignored: not the owner's voice")
             return
+        log.info("Owner voice check: %.1f ms", (time.perf_counter()-verify_start)*1000)
         if _LEARN.search(text):
             open_hud()
         if self.app.mouth.echo(text):
@@ -1148,7 +1222,7 @@ class UltronApp:
         self.state = state
         report_state(state)
         self.icon.icon = self._image(self.COLORS[state])
-        self.icon.title = self.TIPS[state]
+        self.icon.title = ("Yui: direktes Zuhören aktiv" if state == "idle" and self.s.get("direct_listening") else self.TIPS[state])
 
     def _events(self) -> None:
         """Speak reminders / morning brief and pause while the HUD listens."""
@@ -1205,6 +1279,8 @@ class UltronApp:
         def fn(_icon, _item):
             self.s[key] = not self.s[key]
             save_settings(self.s)
+            if key == "direct_listening" and self.icon is not None and self.state == "idle":
+                self.icon.title = "Yui: direktes Zuhören aktiv" if self.s[key] else self.TIPS["idle"]
             if key == "listening" and not self.s[key]:
                 self.mouth.stop()
 
@@ -1239,9 +1315,14 @@ class UltronApp:
                 checked=lambda _i: self.s.get("widget", True),
             ),
             Item(
-                'Listening ("Yui")',
+                "Zuhören (Mikrofon)",
                 self._toggle("listening"),
                 checked=lambda _i: self.s["listening"],
+            ),
+            Item(
+                "Direktes Zuhören (ohne Aktivierungswort)",
+                self._toggle("direct_listening"),
+                checked=lambda _i: self.s.get("direct_listening", False),
             ),
             Item(
                 "Private voice (offline, robotic)",

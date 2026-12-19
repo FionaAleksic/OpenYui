@@ -1499,6 +1499,46 @@ def reply_stream(conv: str, messages: list[dict[str, Any]]):
             yield item
 
 
+def _quick_voice_local(question: str):
+    """Short, read-only German voice answers; normal tool routing is unchanged."""
+    from urllib.parse import urlparse
+    import json
+    fast_model = os.getenv("YUI_FAST_VOICE_MODEL", "qwen3.5:2b")
+    parsed = urlparse(LOCAL_URL)
+    if parsed.scheme != "http" or parsed.hostname not in ("127.0.0.1", "localhost", "::1") or parsed.username or parsed.password:
+        yield "Das lokale Sprachmodell ist nicht erreichbar."
+        return
+    try:
+        started = time.perf_counter()
+        first = True
+        with httpx.Client(timeout=httpx.Timeout(20, read=18), trust_env=False, follow_redirects=False) as client:
+            with client.stream("POST", LOCAL_URL + "/api/chat", json={
+                    "model": fast_model, "stream": True, "think": False, "keep_alive": "5m",
+                    "options": {"num_ctx": 2048, "num_predict": 48, "temperature": 0.15},
+                    "messages": [
+                        {"role": "system", "content": "Du bist Yui. Antworte auf Deutsch direkt in maximal einem kurzen Satz. Keine Werkzeuge, keine erfundenen Aktionen. Bei Unsicherheit sage das."},
+                        {"role": "user", "content": question},
+                    ]}) as response:
+                response.raise_for_status()
+                for line in response.iter_lines():
+                    if not line:
+                        continue
+                    chunk = json.loads(line)
+                    delta = chunk.get("message", {}).get("content", "")
+                    if delta:
+                        if first:
+                            first = False
+                            _BRAIN.update(model=fast_model, ms=round((time.perf_counter()-started)*1000))
+                        yield delta
+                    if chunk.get("done"):
+                        break
+        if first:
+            yield "Ich konnte das gerade nicht beantworten."
+    except Exception as exc:
+        logger.warning("Quick local voice failed: %s", type(exc).__name__)
+        yield "Das lokale Sprachmodell ist gerade nicht bereit."
+
+
 def reply_events(conv: str, messages: list[dict[str, Any]]):
     """Like reply_stream, but also yields small status dicts for the HUD orb.
 
@@ -1540,6 +1580,13 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
 
     if pilot_mode.active() and desktop_control_enabled():
         yield from pilot_mode.run(conv, last)
+        return
+
+    # Only the native desktop's explicit, self-contained knowledge questions
+    # use the fast local no-tools route. Screen and PC tools keep their routing.
+    from ultron.fast_voice import is_simple_question
+    if conv == "desktop" and draft is None and is_simple_question(last):
+        yield from _quick_voice_local(last)
         return
 
     from ultron.server import assistant_tools

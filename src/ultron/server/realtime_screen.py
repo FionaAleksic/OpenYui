@@ -9,6 +9,10 @@ import time
 from urllib.parse import urlparse
 
 TARGET = 60
+try:
+    VISION_WORKERS = max(1, min(4, int(os.getenv("YUI_VISION_WORKERS", "2"))))
+except ValueError:
+    VISION_WORKERS = 2
 MODEL = os.getenv("YUI_REALTIME_VISION_MODEL", "qwen3-vl:2b-instruct")
 _lock = threading.Lock()
 _session = None
@@ -16,13 +20,18 @@ _workers = []
 _latest = None
 _summary = ""
 _summary_at = 0.0
+_claimed_at = 0.0
+_claimed_sample = None
+_claim_wall = 0.0
+_inflight = 0
 _state = {}
 
 def _blank():
     return dict(active=False, status="off", target_fps=TARGET, capture_fps=0.0,
-                fresh_fps=0.0, frame_count=0, frame_at=0.0, processing_ms=0.0,
+                fresh_fps=0.0, frame_count=0, fresh_count=0, frame_at=0.0, processing_ms=0.0,
                 change=0.0, brightness=0.0, semantic_busy=False, semantic_count=0,
-                semantic_latency_ms=None, model=MODEL, error=None)
+                semantic_latency_ms=None, semantic_workers=VISION_WORKERS, semantic_inflight=0,
+                semantic_completed=0, model=MODEL, error=None)
 
 _state = _blank()
 
@@ -33,18 +42,27 @@ def _capture(stop):
         import dxcam
         import numpy as np
         cam = dxcam.create(output_color="RGB", max_buffer_len=2, processor_backend="numpy")
+        # DXGI acquisition has its own high-resolution native timer; the CPU
+        # analysis loop just peeks the newest buffer rather than blocking on DXGI.
+        cam.start(target_fps=TARGET, video_mode=False)
         period = 1.0 / TARGET
         deadline = window = time.perf_counter()
         count = fresh = 0
         previous = None
         image = None
+        last_ticks = None
         while not stop.is_set():
-            t = time.perf_counter()
-            frame = cam.grab(copy=False, new_frame_only=True)
+            if not cam.is_capturing:
+                raise RuntimeError("DXGI capture stopped")
+            ticks = cam.latest_frame_ticks
+            valid = ticks is not None and ticks != last_ticks
+            if valid:
+                frame = cam.grab(copy=True)
+                valid = frame is not None
             arrived = time.perf_counter()
-            valid = frame is not None
             delta = 0.0
             if valid:
+                last_ticks = ticks
                 step = max(1, (max(frame.shape[:2]) + 511) // 512)
                 down = frame[::step, ::step, :3].copy()
                 small = down[::4, ::4].astype(np.int16)
@@ -52,20 +70,17 @@ def _capture(stop):
                     delta = float(np.abs(small - previous).mean())
                 previous = small
                 brightness = float(small.mean())
-                if brightness > 1.0:
-                    image = down
-                    fresh += 1
-                else:
-                    # Do not interpret black/protected/locked screens.
-                    image = None
+                image = down if brightness > 1.0 else None
+                fresh += 1
             count += 1
             now = time.perf_counter()
             with _lock:
                 if stop.is_set() or stop is not _session:
                     break
                 _state["frame_count"] += 1
-                _state["processing_ms"] = round((now-arrived)*1000, 3)
                 if valid:
+                    _state["fresh_count"] += 1
+                    _state["processing_ms"] = round((now-arrived)*1000, 3)
                     _state["frame_at"] = arrived
                     _state["change"] = round(delta, 2)
                     _state["brightness"] = round(brightness, 1)
@@ -80,7 +95,9 @@ def _capture(stop):
             deadline += period
             if deadline < now-period:
                 deadline = now
-            stop.wait(max(0, deadline - time.perf_counter()))
+            # Python 3.12 uses a high-resolution waitable timer on Windows.
+            # Short bounded sleeps keep cancellation responsive (< one period).
+            time.sleep(max(0, deadline - time.perf_counter()))
     except Exception as exc:
         with _lock:
             if stop is _session and not stop.is_set():
@@ -94,8 +111,29 @@ def _capture(stop):
             except Exception:
                 pass
 
+def _claim_frame(stop):
+    """Claim a distinct recent image, never queue it behind a busy worker."""
+    global _claimed_at, _claimed_sample, _claim_wall, _inflight
+    import numpy as np
+    with _lock:
+        item = _latest
+        now = time.perf_counter()
+        if stop.is_set() or stop is not _session or item is None:
+            return None
+        image, at = item
+        if at <= _claimed_at or now-at > 1.0 or now-_claim_wall < 0.15:
+            return None
+        sample = image[::4, ::4].astype(np.int16)
+        if (_claimed_sample is not None and _claimed_sample.shape == sample.shape
+                and float(np.abs(sample-_claimed_sample).mean()) < 2 and at-_claimed_at < 5):
+            return None
+        _claimed_at, _claimed_sample, _claim_wall = at, sample, now
+        _inflight += 1
+        _state.update(semantic_busy=True, semantic_inflight=_inflight)
+        return image, at
+
 def _semantic(stop):
-    global _summary, _summary_at
+    global _summary, _summary_at, _inflight
     import httpx
     import numpy as np
     from PIL import Image
@@ -108,27 +146,13 @@ def _semantic(stop):
             if stop is _session and not stop.is_set():
                 _state["error"] = "LocalVisionRequired"
         return
-    last = None
-    last_at = 0.0
     with httpx.Client(timeout=45, trust_env=False, follow_redirects=False) as client:
-        while not stop.wait(0.20):
-            with _lock:
-                if stop is not _session:
-                    return
-                item = _latest
+        while not stop.wait(0.06):
+            item = _claim_frame(stop)
             if item is None:
                 continue
             image, at = item
-            if at == last_at:
-                continue
-            sample = image[::4, ::4].astype(np.int16)
-            if last is not None and last.shape == sample.shape and float(np.abs(sample-last).mean()) < 2 and at-last_at < 5:
-                continue
             started = time.perf_counter()
-            with _lock:
-                if stop.is_set() or stop is not _session:
-                    return
-                _state["semantic_busy"] = True
             try:
                 buf = io.BytesIO()
                 thumbnail = Image.fromarray(image)
@@ -147,26 +171,27 @@ def _semantic(stop):
                 res.raise_for_status()
                 result = str(res.json().get("message", {}).get("content", "")).strip()[:300]
                 with _lock:
-                    if not stop.is_set() and stop is _session and _latest is not None:
-                        if result:
+                    if not stop.is_set() and stop is _session and _latest is not None and result:
+                        _state["semantic_completed"] += 1
+                        # Slow worker results must never overwrite a newer scene.
+                        if at > _summary_at:
                             _summary, _summary_at = result, at
                             _state["semantic_count"] += 1
                             _state["semantic_latency_ms"] = round((time.perf_counter()-started)*1000, 1)
                             _state["error"] = None
-                if result:
-                    last, last_at = sample, at
             except Exception as exc:
                 with _lock:
-                    if not stop.is_set() and stop is _session:
+                    if not stop.is_set() and stop is _session and at >= _summary_at:
                         _state["error"] = type(exc).__name__
                 if stop.wait(8):
                     return
             finally:
                 with _lock:
-                    if stop is _session:
-                        _state["semantic_busy"] = False
+                    if stop is _session and not stop.is_set():
+                        _inflight = max(0, _inflight-1)
+                        _state.update(semantic_busy=bool(_inflight), semantic_inflight=_inflight)
             # Single request in flight; never queue pictures or force GPU residency.
-            if stop.wait(0.30):
+            if stop.wait(0.06):
                 return
 
 def metrics():
@@ -209,6 +234,7 @@ def describe():
 
 def monitor(action):
     global _session, _workers, _latest, _summary, _summary_at, _state
+    global _claimed_at, _claimed_sample, _claim_wall, _inflight
     if action == "status":
         return describe()
     with _lock:
@@ -217,6 +243,7 @@ def monitor(action):
                 _session.set()
             _latest, _summary, _summary_at = None, "", 0.0
             _state = _blank()
+            _claimed_at, _claimed_sample, _claim_wall, _inflight = 0.0, None, 0.0, 0
             return "Bildschirmbeobachtung gestoppt."
         if action != "start":
             return "Unbekannter Beobachtungsbefehl."
@@ -228,8 +255,10 @@ def monitor(action):
         _latest, _summary, _summary_at = None, "", 0.0
         _state = _blank()
         _state.update(active=True, status="starting")
-        _workers = [threading.Thread(target=worker, args=(_session,), daemon=True, name=name)
-                    for worker, name in ((_capture, "yui-capture"), (_semantic, "yui-vision"))]
+        _claimed_at, _claimed_sample, _claim_wall, _inflight = 0.0, None, 0.0, 0
+        _workers = [threading.Thread(target=_capture, args=(_session,), daemon=True, name="yui-capture")]
+        _workers += [threading.Thread(target=_semantic, args=(_session,), daemon=True, name=f"yui-vision-{i+1}")
+                     for i in range(VISION_WORKERS)]
         for worker in _workers:
             worker.start()
     return "Bildschirmbeobachtung gestartet. Lokal, bis du sie stoppst."

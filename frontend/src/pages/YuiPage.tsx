@@ -88,7 +88,7 @@ const DEFAULTS: Settings = {
   creator: '',
   wakeWord: false,
   sensitivity: 3,
-  pauseMs: 1600,
+  pauseMs: 650,
   bargeIn: true,
   orb: 'neural',
 };
@@ -387,7 +387,7 @@ export function YuiPage() {
 
   // Live machine + brain stats for the System card; CPU history drives its sparkline.
   type MonitorStats = { active: boolean; status: string; capture_fps: number; fresh_fps: number;
-    semantic_age_ms: number | null; semantic_latency_ms: number | null; error: string | null };
+    semantic_age_ms: number | null; semantic_latency_ms: number | null; semantic_workers?: number; semantic_inflight?: number; error: string | null };
   type Stats = {
     screen_monitor?: MonitorStats;
     cpu: number; ram_used: number; ram_total: number; model: string; reply_ms: number; uptime_s: number;
@@ -1528,7 +1528,7 @@ export function YuiPage() {
                 onClick={toggleScreen} disabled={!stats || monitorPending}
                 aria-pressed={!!stats?.screen_monitor?.active}
                 title={stats?.screen_monitor?.error ? 'Analyse: ' + stats.screen_monitor.error :
-                  'Lokale Bildschirmbeobachtung. Klicken zum Starten oder Stoppen. Keine Aufzeichnung.'}>
+                  'Lokale Bildschirmbeobachtung. Klicken zum Starten oder Stoppen. Keine Aufzeichnung.' + (stats?.screen_monitor?.semantic_workers ? ' Vision-Worker: ' + stats.screen_monitor.semantic_workers : '')}>
                 <Eye size={16} aria-hidden /> {stats?.screen_monitor?.active
                   ? stats.screen_monitor.status === 'running'
                     ? 'Screen · ' + Math.round(stats.screen_monitor.capture_fps) + ' Hz / ' + Math.round(stats.screen_monitor.fresh_fps) + ' FPS · Stop'
